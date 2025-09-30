@@ -1,33 +1,220 @@
+from collections import deque
 import cv2
+import numpy as np
 from ultralytics.models import YOLO
-import multiprocessing
-from settings import POSE_LOCK, YOLO_POSE_RESULTS, YOLO_fame
+import os
+import sys
+
+LEFT_SHOULDER = 5
+RIGHT_SHOULDER = 6
+LEFT_HIP = 11
+RIGHT_HIP = 12
+LEFT_KNEE = 13
+RIGHT_KNEE = 14
+LEFT_ANKLE = 15
+RIGHT_ANKLE = 16
+ankle_positions = deque(maxlen=10)  # 存储踝关节位置历史
+hip_positions = deque(maxlen=10)  # 存储髋关节位置历史
+knee_angles_history = deque(maxlen=5)  # 存储膝角历史
+action_history = deque(maxlen=10)  # 动作历史记录
+standing_leg_length = None
+standing_torso_angle = 0  # 默认0度（直立）
+
+
+def get_midpoint(p1, p2):
+    """计算两个点的中点"""
+    if np.any(np.isnan(p1)) or np.any(np.isnan(p2)):
+        return None
+    return (p1 + p2) / 2
+
+
+def calculate_torso_angle(shoulder_mid, hip_mid):
+    """计算躯干倾斜角度 (相对于垂直方向) - 修正版"""
+    # 在图像坐标系中，垂直向上为负y方向
+    vertical = np.array([0, -1])  # 修正：垂直向上向量
+
+    # 计算从髋到肩的向量（躯干方向）
+    torso_vector = shoulder_mid - hip_mid
+
+    # 归一化向量
+    if np.linalg.norm(torso_vector) < 1e-5:  # 避免除以零
+        return 0
+    torso_vector_norm = torso_vector / np.linalg.norm(torso_vector)
+
+    # 计算与垂直方向的夹角
+    dot_product = np.dot(torso_vector_norm, vertical)
+    dot_product = np.clip(dot_product, -1.0, 1.0)  # 确保在有效范围内
+    angle = np.degrees(np.arccos(dot_product))
+
+    return angle
+
+
+def calculate_knee_angle(hip, knee, ankle):
+    """计算膝角"""
+    # 计算大腿向量（髋到膝）和小腿向量（膝到踝）
+    thigh_vector = knee - hip
+    shin_vector = ankle - knee
+
+    # 归一化
+    thigh_norm = thigh_vector / np.linalg.norm(thigh_vector)
+    shin_norm = shin_vector / np.linalg.norm(shin_vector)
+
+    # 计算夹角
+    dot_product = np.dot(thigh_norm, shin_norm)
+    angle = np.degrees(np.arccos(np.clip(dot_product, -1.0, 1.0)))
+
+    return angle
+
+
+def calculate_leg_length(hip, ankle):
+    """计算腿部长度（髋到踝的距离）"""
+    return np.linalg.norm(ankle - hip)
+
+
+def detect_action(torso_angle, ankle_speed_y):
+    """按照优先级顺序检测动作"""
+    # 1. 跳跃检测（最高优先级）
+    is_jumping = False
+    if abs(ankle_speed_y) > 25:  # 脚部快速运动（上升或下降）
+        is_jumping = True
+
+    # 2. 通过躯干倾角判断移动状态
+    # 如果没有基准躯干角度，使用默认值0度（直立）
+    base_torso = standing_torso_angle if standing_torso_angle is not None else 0
+
+    # 计算相对于基准的躯干倾角变化
+    torso_delta = torso_angle - base_torso
+    if torso_delta < 2.5:  # 躯干基本直立（变化小于5度）
+        move_state = "standing"
+    elif 2.5 <= torso_delta < 12:  # 躯干轻微前倾
+        move_state = "walking"
+    elif torso_delta >= 12:  # 躯干明显前倾
+        move_state = "running"
+    else:
+        move_state = "standing"  # 默认状态
+
+    # 返回字典格式的动作状态
+    return {'move': move_state, 'jumping': is_jumping}
+
+
+def process_frame(results, standing_leg_length=None, standing_torso_angle=standing_torso_angle):
+    """处理一帧图像并返回动作状态"""
+    if results[0].keypoints is not None and len(results[0].keypoints.xy) > 0:
+        kpts = results[0].keypoints.xy[0].cpu().numpy()
+        conf = results[0].keypoints.conf[0].cpu().numpy()
+        left_hip = kpts[LEFT_HIP]
+        right_hip = kpts[RIGHT_HIP]
+        left_knee = kpts[LEFT_KNEE]
+        right_knee = kpts[RIGHT_KNEE]
+        left_ankle = kpts[LEFT_ANKLE]
+        right_ankle = kpts[RIGHT_ANKLE]
+        left_shoulder = kpts[LEFT_SHOULDER]
+        right_shoulder = kpts[RIGHT_SHOULDER]
+        if conf[LEFT_ANKLE] < 0.2 and conf[RIGHT_ANKLE] < 0.2:
+            return {
+                'action': 'unknown',
+                'move': 'unknown',
+                'jumping': False,
+                'torso_angle': 0,
+                'knee_angle': 0,
+                'ankle_speed_y': 0
+            }
+        if left_hip is None or right_hip is None:
+            return {
+                'action': 'unknown',
+                'move': 'unknown',
+                'jumping': False,
+                'torso_angle': 0,
+                'knee_angle': 0,
+                'ankle_speed_y': 0
+            }
+        hip_mid = get_midpoint(left_hip, right_hip)
+        ankle_mid = get_midpoint(left_ankle, right_ankle)
+        shoulder_mid = get_midpoint(left_shoulder, right_shoulder)
+        if hip_mid is not None and ankle_mid is not None and shoulder_mid is not None:
+            # 计算关键参数
+            torso_angle = calculate_torso_angle(shoulder_mid, hip_mid)
+            left_knee_angle = calculate_knee_angle(left_hip, left_knee, left_ankle)
+            right_knee_angle = calculate_knee_angle(right_hip, right_knee, right_ankle)
+            knee_angle = (left_knee_angle + right_knee_angle) / 2  # 平均膝角
+
+            # 计算当前腿部长度（使用相对比例）
+            current_leg_length = calculate_leg_length(hip_mid, ankle_mid)
+            # 记录位置历史
+            ankle_positions.append(ankle_mid.copy())
+            hip_positions.append(hip_mid.copy())
+            knee_angles_history.append(knee_angle)
+
+            ankle_speed_y = 0
+            if len(ankle_positions) > 1:
+                ankle_speed_y = ankle_positions[-2][1] - ankle_positions[-1][1]
+                # 检测动作
+            action_dict = detect_action(
+                torso_angle, ankle_speed_y
+            )
+
+            action_str = action_dict['move']
+            if action_dict['jumping']:
+                action_str = "jumping"
+
+            action_history.append(action_str)
+
+            if len(action_history) >= 5:
+                # 取最近5帧中最常见的动作
+                action_counts = {}
+                for action in action_history:
+                    action_counts[action] = action_counts.get(action, 0) + 1
+                    smooth_action = max(action_counts.items(), key=lambda x: x[1])[0]
+                else:
+                    smooth_action = action_str
+
+                # 更新基准值（如果是稳定的站立状态）
+                if (smooth_action == "standing" and
+                        len(ankle_positions) > 3 and
+                        abs(ankle_speed_y) < 2):  # 脚部基本静止
+                    if standing_leg_length is None:
+                        standing_leg_length = current_leg_length
+                    else:
+                        # 平滑更新基准值
+                        standing_leg_length = 0.9 * standing_leg_length + 0.1 * current_leg_length
+                    if standing_torso_angle is None:
+                        standing_torso_angle = torso_angle
+                    else:
+                        standing_torso_angle = 0.9 * standing_torso_angle + 0.1 * torso_angle
+                return {
+                    'action': smooth_action,
+                    'move': action_dict['move'],
+                    'jumping': action_dict['jumping'],
+                    'torso_angle': torso_angle,
+                    'knee_angle': knee_angle,
+                    'ankle_speed_y': ankle_speed_y
+                }
+        return {
+            'action': 'unknown',
+            'move': 'unknown',
+            'jumping': False,
+            'torso_angle': 0,
+            'knee_angle': 0,
+            'ankle_speed_y': 0
+        }
 
 
 def get_action(data_queue):
-    """异步获取动作数据并更新可视化"""
-    global YOLO_POSE_RESULTS, YOLO_fame
-    model = YOLO('yolov8n-pose.pt').half()
+    model_path = 'models/yolov8n-pose.pt'
+    model = YOLO(model_path)
     cv = cv2.VideoCapture(0)  # 初始化摄像头
-    step_count = 0
+
+    print(f"子进程ID: {os.getpid()}")
+
     while True:
-        # 从摄像头获取帧
-        step_count += 1
-        if step_count % 2 == 0:
-            continue
         ret, frame = cv.read()
         if not ret:
             print("无法获取摄像头帧")
             continue
-
         try:
-            res = model(frame, verbose=False,device=0)
-            with POSE_LOCK:
-                # 只put一次数据，避免重复
-                if not data_queue.full():
-                    data_queue.put((res, frame))
-                    data_queue.put((res, frame))
-                    data_queue.put((res, frame))
+            res = model(frame, verbose=False)
+
+            data_queue.put((process_frame(res), res))
         except Exception as e:
             print(f"姿态估计失败: {e}")
             continue

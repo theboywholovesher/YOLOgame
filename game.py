@@ -3,10 +3,14 @@
 游戏主类
 """
 import threading
+
 import pygame
 import random
+import os
+import sys
 import player
-from settings import *
+from settings import SCREEN_WIDTH, SCREEN_HEIGHT, SCALE_X, SCALE_Y, PLATFORM_HEIGHT, \
+    SKELETON_AREA_WIDTH, WHITE, RED, YELLOW, CYAN, GRAY, GREEN, GAME_AREA_WIDTH, BLACK
 from player import Player
 from enemy import Enemy
 from game_platform import PlatformManager, Platform
@@ -20,7 +24,7 @@ class Game:
     游戏主类 - 管理整个游戏的状态和逻辑
     """
 
-    def __init__(self,data_queue):
+    def __init__(self, data_queue):
         """初始化游戏"""
 
         self.running = False
@@ -31,15 +35,7 @@ class Game:
         self.data_queue = data_queue
         self.current_frame = None
         self.current_pose_results = None
-        self.pose_detector = PoseActionDetector(data_queue)
-        self.act = {
-            'action': 'unknown',
-            'move': 'unknown',
-            'jumping': False,
-            'torso_angle': 0,
-            'knee_angle': 0,
-            'ankle_speed_y': 0
-        }
+
         self.bullets = []
         pygame.display.set_caption("朴同志大冒险")
 
@@ -66,11 +62,18 @@ class Game:
 
         # 玩家站在地面平台上方
         var = self.platform_manager.ground_platform.y
-        self.player = Player(100, 500,data_queue)  # 玩家站在地面平台上方100像素
+        self.player = Player(100, 500, self.data_queue)  # 玩家站在地面平台上方100像素
         self.create_level()
         # 添加世界边界设置
         self.world_bounds = None
-
+        self.act = {
+            'action': 'unknown',
+            'move': 'unknown',
+            'jumping': False,
+            'torso_angle': 0,
+            'knee_angle': 0,
+            'ankle_speed_y': 0
+        }
         # 初始化中文字体，解决乱码问题
         try:
             # 尝试使用系统中文字体
@@ -94,26 +97,23 @@ class Game:
                     self.font_large = pygame.font.Font(None, 48)
                     self.font_medium = pygame.font.Font(None, 32)
                     self.font_small = pygame.font.Font(None, 24)
-        
+
         # 启动背景音乐
-        music_file = "videos/哈基米音乐-不在曼波_爱给网_aigei_com.mp3"
+        # 获取可执行文件所在目录
+        if getattr(sys, 'frozen', False):
+            # 如果是打包后的exe
+            base_path = sys._MEIPASS
+        else:
+            # 如果是开发环境
+            base_path = os.path.dirname(os.path.abspath(__file__))
+
+        music_file = os.path.join(base_path, "videos", "哈基米音乐-不在曼波_爱给网_aigei_com.mp3")
         threading.Thread(target=self.play_video, args=(music_file,), daemon=True).start()
 
-    def play_video(self,music_file):
+    def play_video(self, music_file):
         pygame.mixer.music.load(music_file)
         pygame.mixer.music.play(-1)
         pygame.mixer.music.set_volume(0.5)
-
-    def update_skeleton_data(self):
-        """更新骨骼检测数据"""
-        try:
-            if not self.data_queue.empty():
-                self.current_pose_results, self.current_frame = self.data_queue.get()
-                # 使用PoseActionDetector处理骨骼数据
-                self.act = self.pose_detector.process_frame()
-        except Exception as e:
-            print(f"骨骼数据更新错误: {e}")
-            pass
 
     def scale_position(self, x, y):
         """将世界坐标转换为缩放后的屏幕坐标"""
@@ -254,7 +254,7 @@ class Game:
                     break
 
             # ========== 创建敌人 ==========
-            self.enemies.append(Enemy(spawn_x, spawn_y,self.platform_manager.platforms,enemy_type=enemy_type))
+            self.enemies.append(Enemy(spawn_x, spawn_y, self.platform_manager.platforms, enemy_type=enemy_type))
 
             # ========== 设置下次生成时间 ==========
             if enemy_type == 3:  # Boss生成间隔较长
@@ -403,10 +403,9 @@ class Game:
         """
         if self.game_state != "playing":
             return
-
         # 检查是否滚动视口
         self.check_viewport_scroll()
-        self.player.act = self.act
+
         # 检查是否需要生成新平台（在玩家更新之前）
         self.check_platform_generation()
 
@@ -555,44 +554,44 @@ class Game:
         # 绘制左侧背景
         pygame.draw.rect(screen, (30, 30, 30), (0, 0, SKELETON_AREA_WIDTH, SCREEN_HEIGHT))
         pygame.draw.rect(screen, WHITE, (0, 0, SKELETON_AREA_WIDTH, SCREEN_HEIGHT), 2)
-        
+
         # 绘制标题
         title_text = self.font_medium.render("骨骼检测", True, WHITE)
         screen.blit(title_text, (10, 10))
-        
+
         # 绘制骨骼
-        if self.current_pose_results is not None and len(self.current_pose_results) > 0:
+        if self.player.PoseActionDetector.current_pose_results is not None:
             try:
-                keypoints = self.current_pose_results[0].keypoints
+                keypoints = self.player.PoseActionDetector.current_pose_results[0].keypoints
                 if keypoints is not None and len(keypoints.data) > 0:
                     self.draw_skeleton(screen, keypoints.data[0].cpu().numpy())
             except:
                 pass
-        
+
         # 在底部显示简化的信息
         info_y = SCREEN_HEIGHT - 120
-        
+
         # 动作状态
         action_text = self.font_small.render(f"动作: {self.act['action']}", True, YELLOW)
         screen.blit(action_text, (10, info_y))
-        
+
         move_text = self.font_small.render(f"移动: {self.act['move']}", True, YELLOW)
         screen.blit(move_text, (10, info_y + 20))
-        
+
         jump_text = self.font_small.render(f"跳跃: {'是' if self.act['jumping'] else '否'}", True, YELLOW)
         screen.blit(jump_text, (10, info_y + 40))
-        
+
         # 角度信息
         torso_text = self.font_small.render(f"躯干: {self.act['torso_angle']:.1f}°", True, CYAN)
         screen.blit(torso_text, (10, info_y + 60))
-        
+
         knee_text = self.font_small.render(f"膝盖: {self.act['knee_angle']:.1f}°", True, CYAN)
         screen.blit(knee_text, (10, info_y + 80))
-        
+
         # 检测状态
-        if self.current_pose_results is not None and len(self.current_pose_results) > 0:
+        if self.player.PoseActionDetector.current_pose_results is not None:
             try:
-                keypoints = self.current_pose_results[0].keypoints
+                keypoints = self.player.PoseActionDetector.current_pose_results[0].keypoints
                 if keypoints is not None and len(keypoints.data) > 0:
                     status_text = self.font_small.render("检测: 正常", True, GREEN)
                     screen.blit(status_text, (10, info_y + 100))
@@ -610,7 +609,7 @@ class Game:
         """绘制骨骼"""
         if keypoints is None or len(keypoints) < 17:
             return
-        
+
         # 骨骼连接关系 (COCO格式)
         skeleton_connections = [
             (0, 1), (0, 2), (1, 3), (2, 4),  # 头部
@@ -618,36 +617,36 @@ class Game:
             (5, 7), (7, 9),  # 左臂
             (6, 8), (8, 10),  # 右臂
             (11, 13), (13, 15),  # 左腿
-            (12, 14), (14, 16)   # 右腿
+            (12, 14), (14, 16)  # 右腿
         ]
-        
+
         # 计算缩放比例
         scale_x = (SKELETON_AREA_WIDTH - 40) / 640  # 假设原始图像宽度为640
         scale_y = (SCREEN_HEIGHT - 200) / 480  # 假设原始图像高度为480
-        
+
         # 绘制骨骼连接
         for start_idx, end_idx in skeleton_connections:
             if (start_idx < len(keypoints) and end_idx < len(keypoints) and
-                keypoints[start_idx][2] > 0.1 and keypoints[end_idx][2] > 0.1):  # 置信度阈值
-                
+                    keypoints[start_idx][2] > 0.1 and keypoints[end_idx][2] > 0.1):  # 置信度阈值
+
                 start_point = keypoints[start_idx]
                 end_point = keypoints[end_idx]
-                
+
                 # 缩放坐标
                 start_x = int(start_point[0] * scale_x) + 20
                 start_y = int(start_point[1] * scale_y) + 50
                 end_x = int(end_point[0] * scale_x) + 20
                 end_y = int(end_point[1] * scale_y) + 50
-                
+
                 # 绘制连接线
                 pygame.draw.line(screen, (0, 200, 255), (start_x, start_y), (end_x, end_y), 3)
-        
+
         # 绘制关键点
         for i, point in enumerate(keypoints):
             if point[2] > 0.1:  # 置信度阈值
                 x = int(point[0] * scale_x) + 20
                 y = int(point[1] * scale_y) + 50
-                
+
                 # 绘制关键点圆圈
                 pygame.draw.circle(screen, (255, 0, 0), (x, y), 5)
 
@@ -662,7 +661,8 @@ class Game:
         health_percentage = self.player.health / self.player.max_health
 
         pygame.draw.rect(screen, RED, (ui_x, int(20 * SCALE_Y), health_bar_width, health_bar_height))
-        pygame.draw.rect(screen, GREEN, (ui_x, int(20 * SCALE_Y), int(health_bar_width * health_percentage), health_bar_height))
+        pygame.draw.rect(screen, GREEN,
+                         (ui_x, int(20 * SCALE_Y), int(health_bar_width * health_percentage), health_bar_height))
         pygame.draw.rect(screen, WHITE, (ui_x, int(20 * SCALE_Y), health_bar_width, health_bar_height), 2)
 
         health_text = self.font_small.render(f"Health: {self.player.health}/{self.player.max_health}", True, WHITE)
@@ -835,10 +835,6 @@ class Game:
         self.running = True
         while self.running:
             self.running = self.handle_events()
-
-            # 更新骨骼检测数据
-            self.update_skeleton_data()
-
             if self.game_state == "playing":
                 # 检查视口滚动（视角跟随）
                 self.check_viewport_scroll()
@@ -847,7 +843,7 @@ class Game:
 
                 # 更新游戏状态
                 self.player.update(self.platform_manager.platforms)
-
+                self.act = self.player.PoseActionDetector.act
                 self.update_bullets()
                 self.update_enemies()
                 self.spawn_enemy()

@@ -25,9 +25,16 @@ class Player:
         """
         初始化玩家角色
         """
-
-        self.visualization_process = None
+        self.act = {
+            'action': 'unknown',
+            'move': 'unknown',
+            'jumping': False,
+            'torso_angle': 0,
+            'knee_angle': 0,
+            'ankle_speed_y': 0
+        }
         self.data_queue = data_queue
+        self.visualization_process = None
         self.PoseActionDetector = PoseActionDetector(self.data_queue)
         self.FORWARD_RIGHT = 1
         self.target_angle = None
@@ -37,14 +44,6 @@ class Player:
         # ========== 姿态检测 ==========
         # 移除独立的骨骼可视化窗口，改为在主窗口中显示
         # 初始化动作状态
-        self.act = {
-            'action': 'unknown',
-            'move': 'unknown',
-            'jumping': False,
-            'torso_angle': 0,
-            'knee_angle': 0,
-            'ankle_speed_y': 0
-        }
 
         # ========== 位置和尺寸 ==========
         self.x = x
@@ -57,7 +56,6 @@ class Player:
         self.vel_y = 0
         self.speed = PLAYER_SPEED
         self.on_ground = False
-
         # ========== 游戏属性 ==========
         self.health = 100
         self.max_health = 100
@@ -76,10 +74,6 @@ class Player:
         # 初始化瞄准角度
         self.initialize_aim_angle()
 
-        # 启动异步动作检测线程
-        p = threading.Thread(target=self.get_action, daemon=True)
-        p.start()
-
     def initialize_aim_angle(self):
         """
         根据角色面朝方向初始化瞄准角度
@@ -88,19 +82,6 @@ class Player:
             self.aim_angle = 0
         else:
             self.aim_angle = math.pi
-
-    def get_action(self):
-        """异步获取动作数据"""
-        while True:
-            try:
-                if not self.data_queue.empty():
-                    results, frame = self.data_queue.get()
-                    if results is not None and frame is not None:
-                        # 直接使用PoseActionDetector处理数据
-                        self.act = self.PoseActionDetector.process_frame()
-            except:
-                pass
-            time.sleep(0.01)  # 避免CPU占用过高
 
     def __del__(self):
         """析构函数"""
@@ -153,6 +134,8 @@ class Player:
         """
         # ========== 处理姿态输入 ==========
         self.vel_x = 0
+        if self.PoseActionDetector.act:
+            self.act = self.PoseActionDetector.act
         if self.act["move"] == "walking":
             self.vel_x = self.speed * self.move_direction * 1
         elif self.act["move"] == "running":
@@ -161,7 +144,7 @@ class Player:
         # 跳跃控制
         if self.act['jumping'] and time.time() - self.last_jump_time > 1:
             self.last_jump_time = time.time()
-            if self.act['ankle_speed_y'] > 40:
+            if self.PoseActionDetector.act['ankle_speed_y'] > 40:
                 self.vel_y = JUMP_STRENGTH * 1.3
             else:
                 self.vel_y = JUMP_STRENGTH
@@ -196,8 +179,8 @@ class Player:
         if self.x < 0:
             self.x = 0
             self.vel_x = 0  # 碰撞后停止移动
-        elif self.x > SCREEN_WIDTH - self.width-10:
-            self.x = SCREEN_WIDTH - self.width-10
+        elif self.x > SCREEN_WIDTH - self.width - 10:
+            self.x = SCREEN_WIDTH - self.width - 10
             self.vel_x = 0  # 碰撞后停止移动
 
         # ========== 碰撞检测 ==========
@@ -379,7 +362,7 @@ class Player:
         """绘制简单的人形图形"""
         # 应用缩放
         from settings import SCALE_X, SCALE_Y
-        
+
         # ========== 头部 ==========
         head_radius = int(6 * SCALE_X)
         head_x = x + int(self.width // 2 * SCALE_X)
