@@ -843,7 +843,7 @@ class Game:
 
                 # 更新游戏状态
                 self.player.update(self.platform_manager.platforms)
-                self.act = self.player.PoseActionDetector.act
+                self.act = self.player.PoseActionDetector.act if self.player.PoseActionDetector.act is not None else self.act
                 self.update_bullets()
                 self.update_enemies()
                 self.spawn_enemy()
